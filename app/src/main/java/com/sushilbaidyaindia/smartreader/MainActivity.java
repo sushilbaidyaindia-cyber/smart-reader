@@ -8,7 +8,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.database.Cursor;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -19,7 +18,6 @@ import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.speech.tts.Voice;
 import android.text.InputType;
-import android.text.Layout;
 import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.style.BackgroundColorSpan;
@@ -92,6 +90,9 @@ public class MainActivity extends AppCompatActivity {
     // add
     private EditText pasteTitle, pasteBody;
     private LinearLayout importCard;
+    private LinearLayout addInner;
+    private Button btnShowAdd;
+    private boolean addForced = false;   // the person pressed "add new": show the add options even while a book is open
     private TextView tvImport;
     private ProgressBar importBar;
     private Button btnImportRead, btnImportStop;
@@ -520,6 +521,11 @@ public class MainActivity extends AppCompatActivity {
         if (tab == 1) refreshTools();
         Player p = Player.I;
         boolean has = p.doc != null;
+        // once a book is open (or a PDF is being read) only the player stays: the add options hide behind one button
+        if (!has) addForced = false;
+        boolean collapse = (has || Importer.running) && !addForced;
+        if (addInner != null) addInner.setVisibility(collapse ? View.GONE : View.VISIBLE);
+        if (btnShowAdd != null) btnShowAdd.setVisibility(collapse ? View.VISIBLE : View.GONE);
         emptyCard.setVisibility(has ? View.VISIBLE : View.GONE);
         readerBody.setVisibility(has ? View.VISIBLE : View.GONE);
         if (has) {
@@ -594,18 +600,6 @@ public class MainActivity extends AppCompatActivity {
 
     private void scrollTo(int charOffset) {
         // the page does not move by itself while reading: the player buttons stay where they are
-    }
-
-    /** distance from the top of an ancestor's content to the top of a view inside it */
-    private int offsetIn(View v, View ancestor) {
-        int y = 0;
-        View cur = v;
-        while (cur != null && cur != ancestor) {
-            y += cur.getTop();
-            if (!(cur.getParent() instanceof View)) break;
-            cur = (View) cur.getParent();
-        }
-        return y;
     }
 
     private void changeFont(int delta) {
@@ -707,26 +701,6 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
-    private void jumpDialog() {
-        if (Player.I.doc == null) return;
-        final EditText in = new EditText(this);
-        in.setInputType(InputType.TYPE_CLASS_NUMBER);
-        in.setHint("১ থেকে " + BanglaText.digits(Player.I.doc.pages));
-        in.setTextSize(20);
-        new AlertDialog.Builder(this)
-                .setTitle("কোন পেজে যাবেন?")
-                .setView(pad(in))
-                .setPositiveButton("যান", (d, w) -> {
-                    try {
-                        Player.I.gotoPage(Integer.parseInt(BanglaText.asciiDigits(in.getText().toString().trim())));
-                    } catch (NumberFormatException ex) {
-                        Toast.makeText(this, "পেজ নম্বর লিখুন", Toast.LENGTH_SHORT).show();
-                    }
-                })
-                .setNegativeButton("বাতিল", null)
-                .show();
-    }
-
     private void timerDialog() {
         final String[] names = {"বন্ধ", "১৫ মিনিট", "৩০ মিনিট", "৪৫ মিনিট", "১ ঘণ্টা", "২ ঘণ্টা"};
         final int[] mins = {0, 15, 30, 45, 60, 120};
@@ -745,11 +719,21 @@ public class MainActivity extends AppCompatActivity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(14), dp(12), dp(14), dp(12));
         box.setBackground(card());
+        addInner = new LinearLayout(this);
+        addInner.setOrientation(LinearLayout.VERTICAL);
+        box.addView(addInner);
+        btnShowAdd = small("➕ নতুন লেখা বা ফাইল যোগ করুন", "নতুন লেখা বা ফাইল যোগ করার অপশন আবার দেখান");
+        btnShowAdd.setVisibility(View.GONE);
+        btnShowAdd.setOnClickListener(v -> {
+            addForced = true;
+            refreshReader();
+        });
+        box.addView(btnShowAdd);
 
         TextView hd = text("১. ফাইল, ছবি বা ভিডিও বেছে নিন", 18, true, INK);
         ViewCompat.setAccessibilityHeading(hd, true);
-        box.addView(hd);
-        box.addView(text("PDF, টেক্সট, ছবি বা ভিডিও। PDF আর ছবি Gemini দিয়ে পড়া হয়, ছবির বর্ণনা ও ভিডিওর দৃশ্যের বর্ণনাও পাওয়া যায় (ইন্টারনেট ও সেটিংসে API কী লাগে)। পড়া হয়ে গেলে লেখা ফোনে থাকে, তখন ইন্টারনেট লাগে না।", 14, false, MUTED));
+        addInner.addView(hd);
+        addInner.addView(text("PDF, টেক্সট, ছবি বা ভিডিও। PDF আর ছবি Gemini দিয়ে পড়া হয়, ছবির বর্ণনা ও ভিডিওর দৃশ্যের বর্ণনাও পাওয়া যায় (ইন্টারনেট ও সেটিংসে API কী লাগে)। পড়া হয়ে গেলে লেখা ফোনে থাকে, তখন ইন্টারনেট লাগে না।", 14, false, MUTED));
         pasteTitle = new EditText(this);
         pasteTitle.setHint("বইয়ের নাম (না দিলে ফাইল বা লেখা থেকে নিজে হবে)");
         pasteTitle.setContentDescription("বইয়ের নাম, ঐচ্ছিক");
@@ -758,15 +742,15 @@ public class MainActivity extends AppCompatActivity {
         pasteTitle.setHintTextColor(MUTED);
         pasteTitle.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         pasteTitle.setMinHeight(dp(52));
-        box.addView(pasteTitle, fullWidth(6));
+        addInner.addView(pasteTitle, fullWidth(6));
         Button pick = primary("ফাইল বাছুন");
         pick.setOnClickListener(v -> pickFile());
-        box.addView(pick, fullWidth(8));
+        addInner.addView(pick, fullWidth(8));
 
         TextView h2 = text("অথবা টেক্সট পেস্ট করুন", 18, true, INK);
         h2.setPadding(0, dp(14), 0, 0);
         ViewCompat.setAccessibilityHeading(h2, true);
-        box.addView(h2);
+        addInner.addView(h2);
         pasteBody = new EditText(this);
         pasteBody.setHint("এখানে লেখা পেস্ট করুন");
         pasteBody.setTextSize(17);
@@ -776,7 +760,7 @@ public class MainActivity extends AppCompatActivity {
         pasteBody.setGravity(Gravity.TOP | Gravity.START);
         pasteBody.setMinLines(2);
         pasteBody.setMaxLines(6);
-        box.addView(pasteBody);
+        addInner.addView(pasteBody);
         LinearLayout pr = new LinearLayout(this);
         pr.setOrientation(LinearLayout.HORIZONTAL);
         Button fromClip = small("📋 ক্লিপবোর্ড থেকে", "ক্লিপবোর্ড থেকে বসান");
@@ -795,7 +779,7 @@ public class MainActivity extends AppCompatActivity {
         Button save = small("প্রসেস ও খুলুন", "লাইব্রেরিতে রেখে খুলুন");
         save.setOnClickListener(v -> savePasted());
         addWeighted(pr, fromClip, save);
-        box.addView(pr);
+        addInner.addView(pr);
 
         importCard = new LinearLayout(this);
         importCard.setOrientation(LinearLayout.VERTICAL);
@@ -1348,23 +1332,6 @@ public class MainActivity extends AppCompatActivity {
         return s;
     }
 
-    /** a PDF starts being read by Gemini at once, from page 1; reading begins as soon as page 1 is ready */
-    private void autoPdf(Importer.Info info) {
-        if (info.pages < 1) {
-            Toast.makeText(this, "PDF-এ কোনো পেজ নেই", Toast.LENGTH_LONG).show();
-            return;
-        }
-        if (prefs.getString("gemini_key", "").trim().isEmpty()) {
-            Toast.makeText(this, "আগে সেটিংস ট্যাবে Gemini API কী দিন", Toast.LENGTH_LONG).show();
-            info.file.delete();
-            select(3);
-            return;
-        }
-        Importer.activeDoc = 0;
-        autoStart = true;
-        startImport(info, info.name, true, 1, info.pages);
-    }
-
     private void pdfDialog(final Importer.Info info) {
         if (info.pages < 1) {
             Toast.makeText(this, "PDF-এ কোনো পেজ নেই", Toast.LENGTH_LONG).show();
@@ -1448,6 +1415,8 @@ public class MainActivity extends AppCompatActivity {
         Importer.done = 0;
         Importer.total = to - from + 1;
         Importer.status = "শুরু হচ্ছে…";
+        addForced = false;
+        refreshReader();
         askNotifications();
         ImportService.start(this);
         handler.removeCallbacks(tick);
@@ -1626,7 +1595,7 @@ public class MainActivity extends AppCompatActivity {
         box.addView(text("অ্যাপের ভার্সন: " + vn, 15, false, MUTED));
 
         box.addView(heading("Gemini (PDF-এর ছবি পড়ার জন্য)"));
-        box.addView(text("আপনার নিজের Gemini API কী এখানে একবার দিন। এটা শুধু এই ফোনে থাকে, কোথাও আপলোড হয় না। কী ছাড়াও পেস্ট করা লেখা, টেক্সট ফাইল আর সরাসরি-লেখার PDF চলে।", 16, false, MUTED));
+        box.addView(text("আপনার নিজের Gemini API কী এখানে একবার দিন। এটা শুধু এই ফোনে থাকে, কোথাও আপলোড হয় না। কী ছাড়াও পেস্ট করা লেখা আর টেক্সট ফাইল চলে। PDF আর ছবি পড়তে কী লাগে।", 16, false, MUTED));
         tvKey = text("", 16, true, INK);
         tvKey.setPadding(0, dp(8), 0, 0);
         box.addView(tvKey);
@@ -1884,25 +1853,6 @@ public class MainActivity extends AppCompatActivity {
                     })
                     .show();
         });
-    }
-
-    // ------------------------------------------------------------------ AI Studio voice dialogs
-    private void engineDialog() {
-        final String[] names = {"ফোনের ভয়েস (ডিফল্ট, অফলাইনেও চলে)", "AI Studio ভয়েস (ইন্টারনেট ও API কী লাগে)"};
-        int cur = "gemini".equals(prefs.getString("engine", "system")) ? 1 : 0;
-        new AlertDialog.Builder(this)
-                .setTitle("কোন ভয়েসে পড়া হবে")
-                .setSingleChoiceItems(names, cur, (d, w) -> {
-                    prefs.edit().putString("engine", w == 1 ? "gemini" : "system").apply();
-                    Player.I.settingsChanged();
-                    refreshSettings();
-                    d.dismiss();
-                    if (w == 1 && prefs.getString("gemini_key", "").trim().isEmpty()) {
-                        Toast.makeText(this, "AI Studio-র জন্য আগে Gemini API কী দিন", Toast.LENGTH_LONG).show();
-                    }
-                })
-                .setNegativeButton("বাতিল", null)
-                .show();
     }
 
     private void ttsModelDialog() {

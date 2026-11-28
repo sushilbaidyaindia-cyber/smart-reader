@@ -324,8 +324,6 @@ final class Player {
         });
     }
 
-    boolean languageOk() { return langOk; }
-
     void setRate(float r) {
         rate = Math.max(0.5f, Math.min(2.5f, Math.round(r * 10f) / 10f));
         prefs().edit().putFloat("rate", rate).apply();
@@ -876,7 +874,4 @@ final class Player {
         } catch (Throwable ignored) { }
     }
 
-    void shutdown() {
-        pause();
-    }
 }

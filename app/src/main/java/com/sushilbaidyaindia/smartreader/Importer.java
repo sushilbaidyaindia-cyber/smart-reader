@@ -9,10 +9,6 @@ import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.util.Base64;
 
-import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
-import com.tom_roush.pdfbox.io.MemoryUsageSetting;
-import com.tom_roush.pdfbox.pdmodel.PDDocument;
-import com.tom_roush.pdfbox.text.PDFTextStripper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -21,9 +17,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 
 /**
- * Reads a PDF into the library, page by page. Two ways:
- * "direct" takes the text that is inside the PDF (offline, quick, but Bangla order can come out wrong),
- * "ocr" looks at each page as a picture with Gemini (needs internet and the person's key).
+ * Reads a PDF into the library, page by page: every page is drawn as a picture and read by Gemini
+ * (needs internet and the person's key). Taking the text inside the PDF was removed: it gave jumbled Bangla.
  */
 final class Importer {
     private Importer() { }
@@ -99,17 +94,9 @@ final class Importer {
 
         PdfRenderer renderer = null;
         ParcelFileDescriptor pfd = null;
-        PDDocument pd = null;
-        PDFTextStripper stripper = null;
         try {
-            if (j.ocr) {
-                pfd = ParcelFileDescriptor.open(j.file, ParcelFileDescriptor.MODE_READ_ONLY);
-                renderer = new PdfRenderer(pfd);
-            } else {
-                PDFBoxResourceLoader.init(c.getApplicationContext());
-                pd = PDDocument.load(j.file, MemoryUsageSetting.setupTempFileOnly());
-                stripper = new PDFTextStripper();
-            }
+            pfd = ParcelFileDescriptor.open(j.file, ParcelFileDescriptor.MODE_READ_ONLY);
+            renderer = new PdfRenderer(pfd);
             String lastError = "";
             int failed = 0;
             for (int p = j.from; p <= j.to; p++) {
@@ -118,12 +105,7 @@ final class Importer {
                 status = "পেজ " + BanglaText.digits(p) + " পড়া হচ্ছে (" + BanglaText.digits(done) + "/" + BanglaText.digits(total) + ")";
                 String text;
                 try {
-                    if (j.ocr) text = ocrPage(renderer, p - 1, key, m1, m2);
-                    else {
-                        stripper.setStartPage(p);
-                        stripper.setEndPage(p);
-                        text = stripper.getText(pd);
-                    }
+                    text = ocrPage(renderer, p - 1, key, m1, m2);
                     text = Splitter.tidy(Gemini.clean(text));
                     if (text.isEmpty()) text = "";
                 } catch (Gemini.Failure f) {
@@ -163,7 +145,6 @@ final class Importer {
         } finally {
             try { if (renderer != null) renderer.close(); } catch (Throwable ignored) { }
             try { if (pfd != null) pfd.close(); } catch (Throwable ignored) { }
-            try { if (pd != null) pd.close(); } catch (Throwable ignored) { }
             try { j.file.delete(); } catch (Throwable ignored) { }
             running = false;
             activeDoc = -1;
