@@ -91,6 +91,20 @@ public class MainActivity extends AppCompatActivity {
     private EditText pasteTitle, pasteBody;
     private LinearLayout importCard;
     private LinearLayout addInner;
+    private Button bFast, bRew;
+    private TextView tvSkip;
+
+    /** how many sentences fast-forward and rewind jump (set in Settings) */
+    private int skipN() {
+        return Math.max(1, Math.min(50, prefs.getInt("skip_n", 10)));
+    }
+
+    private void paintSkipLabels() {
+        String n = BanglaText.digits(skipN());
+        if (bFast != null) bFast.setContentDescription("ফাস্ট ফরওয়ার্ড: " + n + " বাক্য সামনে");
+        if (bRew != null) bRew.setContentDescription("রিওয়াইন্ড: " + n + " বাক্য পিছনে");
+        if (tvSkip != null) tvSkip.setText("ফাস্ট ও রিওয়াইন্ড একবারে " + n + " বাক্য যায়");
+    }
     private Button btnShowAdd;
     private boolean addForced = false;   // the person pressed "add new": show the add options even while a book is open
     private TextView tvImport;
@@ -180,6 +194,50 @@ public class MainActivity extends AppCompatActivity {
         select(tab);
         refreshReader();
         refreshSettings();
+        if (b == null) handleIncoming(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncoming(intent);
+    }
+
+    /** the app shows up in "Open with" for PDFs and in "Share": the file or text arrives here */
+    private void handleIncoming(Intent in) {
+        if (in == null) return;
+        String act = in.getAction();
+        try {
+            if (Intent.ACTION_VIEW.equals(act) && in.getData() != null) {
+                select(0);
+                handlePicked(in.getData());
+            } else if (Intent.ACTION_SEND.equals(act)) {
+                Uri u = in.getParcelableExtra(Intent.EXTRA_STREAM);
+                String t = in.getStringExtra(Intent.EXTRA_TEXT);
+                if (u != null) {
+                    select(0);
+                    handlePicked(u);
+                } else if (t != null && !t.trim().isEmpty()) {
+                    select(0);
+                    final String body = t;
+                    new Thread(() -> {
+                        try {
+                            String sub = in.getStringExtra(Intent.EXTRA_SUBJECT);
+                            final long id = saveDraft(sub == null || sub.trim().isEmpty() ? "শেয়ার করা লেখা" : sub.trim(), "txt", body);
+                            runOnUiThread(() -> {
+                                Player.I.open(id, 1, 0);
+                                select(0);
+                                Toast.makeText(this, "শেয়ার করা লেখা খোলা হয়েছে", Toast.LENGTH_SHORT).show();
+                            });
+                        } catch (Throwable ignored) { }
+                    }).start();
+                }
+            }
+        } catch (Throwable t) {
+            Toast.makeText(this, "ফাইল খোলা যায়নি: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+        in.setAction(Intent.ACTION_MAIN);     // do not handle the same file twice
     }
 
     @Override
@@ -349,8 +407,8 @@ public class MainActivity extends AppCompatActivity {
         ra.setOrientation(LinearLayout.HORIZONTAL);
         Button bNext = colored("নেক্সট ➡️", 0xFFD93025, 0xFFFFFFFF, "পরের পেজ");
         bNext.setOnClickListener(v -> Player.I.nextPage());
-        Button bFast = colored("⏩ ফাস্ট", 0xFF1A73E8, 0xFFFFFFFF, "ফাস্ট ফরওয়ার্ড: দশ বাক্য সামনে");
-        bFast.setOnClickListener(v -> Player.I.skipSentences(10));
+        bFast = colored("⏩ ফাস্ট", 0xFF1A73E8, 0xFFFFFFFF, "ফাস্ট ফরওয়ার্ড");
+        bFast.setOnClickListener(v -> Player.I.skipSentences(skipN()));
         btnPlay = colored("▶️ প্লে", 0xFF0F9D58, 0xFFFFFFFF, "প্লে করুন");
         btnPlay.setOnClickListener(v -> {
             askNotifications();
@@ -361,8 +419,9 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout rb = new LinearLayout(this);
         rb.setOrientation(LinearLayout.HORIZONTAL);
-        Button bRew = colored("⏪ রিওয়াইন্ড", 0xFF1A73E8, 0xFFFFFFFF, "রিওয়াইন্ড: দশ বাক্য পিছনে");
-        bRew.setOnClickListener(v -> Player.I.skipSentences(-10));
+        bRew = colored("⏪ রিওয়াইন্ড", 0xFF1A73E8, 0xFFFFFFFF, "রিওয়াইন্ড");
+        bRew.setOnClickListener(v -> Player.I.skipSentences(-skipN()));
+        paintSkipLabels();
         Button bPrev = colored("⬅️ প্রিভিয়াস", 0xFFD93025, 0xFFFFFFFF, "আগের পেজ");
         bPrev.setOnClickListener(v -> Player.I.prevPage());
         addWeighted(rb, bRew, bPrev);
@@ -1237,7 +1296,11 @@ public class MainActivity extends AppCompatActivity {
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req != REQ_PICK || res != Activity.RESULT_OK || data == null || data.getData() == null) return;
-        final Uri uri = data.getData();
+        handlePicked(data.getData());
+    }
+
+    /** a file coming from the picker, from "Open with" or from "Share" */
+    private void handlePicked(final Uri uri) {
         final String name = displayName(uri);
         String type = getContentResolver().getType(uri);
         boolean pdf = (type != null && type.contains("pdf")) || name.toLowerCase().endsWith(".pdf");
@@ -1627,6 +1690,24 @@ public class MainActivity extends AppCompatActivity {
         cbPage.setChecked(prefs.getBoolean("page_say", true));
         cbPage.setOnCheckedChangeListener((v, on) -> prefs.edit().putBoolean("page_say", on).apply());
         box.addView(cbPage);
+
+        tvSkip = text("", 17, true, INK);
+        box.addView(tvSkip);
+        LinearLayout skipRow = new LinearLayout(this);
+        skipRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button skipLess = small("➖ কম", "ফাস্ট ও রিওয়াইন্ডের বাক্য কমান");
+        skipLess.setOnClickListener(v -> {
+            prefs.edit().putInt("skip_n", Math.max(1, skipN() - 1)).apply();
+            paintSkipLabels();
+        });
+        Button skipMore = small("➕ বেশি", "ফাস্ট ও রিওয়াইন্ডের বাক্য বাড়ান");
+        skipMore.setOnClickListener(v -> {
+            prefs.edit().putInt("skip_n", Math.min(50, skipN() + 1)).apply();
+            paintSkipLabels();
+        });
+        addWeighted(skipRow, skipLess, skipMore);
+        box.addView(skipRow);
+        paintSkipLabels();
 
         box.addView(heading("কোন ভয়েসে পড়া হবে"));
         tvEngine = text("", 16, true, INK);
