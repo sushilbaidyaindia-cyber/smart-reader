@@ -570,7 +570,7 @@ final class Player {
         } catch (Throwable ignored) { }
         idx++;
         if (gap > 0 && !gemini()) {
-            final int mine = utt;
+            final long mine = utt;
             main.postDelayed(() -> {
                 if (playing && mine == utt) speakCurrent();
             }, gap);
