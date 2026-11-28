@@ -561,8 +561,22 @@ final class Player {
         } else {
             errors = 0;
         }
+        // a short breath after a full sentence (the phone voice otherwise starts the next one at once)
+        long gap = 0;
+        try {
+            int[] ps = sents.get(idx);
+            char last = text.charAt(ps[1] - 1);
+            if (last == '\u0964' || last == '?' || last == '!' || last == '.') gap = 350;
+        } catch (Throwable ignored) { }
         idx++;
-        speakCurrent();
+        if (gap > 0 && !gemini()) {
+            final int mine = utt;
+            main.postDelayed(() -> {
+                if (playing && mine == utt) speakCurrent();
+            }, gap);
+        } else {
+            speakCurrent();
+        }
     }
 
     private void finish() {

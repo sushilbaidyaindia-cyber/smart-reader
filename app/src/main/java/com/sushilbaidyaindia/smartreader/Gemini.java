@@ -14,9 +14,15 @@ import java.nio.charset.StandardCharsets;
 final class Gemini {
     private Gemini() { }
 
-    private static final String PROMPT = "You are a document OCR engine. Output the COMPLETE plain text of this entire page only. "
-            + "Reading order: top to bottom, left to right. Keep line breaks. Do not summarize. Do not add labels or commentary. "
-            + "Bengali and other scripts must stay exact.";
+    private static final String PROMPT = "You are a document OCR engine preparing text that will be read aloud. "
+            + "Output the COMPLETE body text of this page only, in reading order (top to bottom, left to right). Do not summarize. "
+            + "Do not add labels or commentary. Bengali and other scripts must stay exact: copy every word and every punctuation mark "
+            + "(comma, danda \u0964, question mark, brackets) exactly as printed, and never put Latin letters inside a Bengali word. "
+            + "Paragraphs: write each paragraph as continuous lines and separate paragraphs with one blank line. "
+            + "Leave out running headers, running footers, page numbers and watermarks that repeat on every page. "
+            + "Keep real headings and chapter titles, each on its own line. "
+            + "Tables: do not draw the table. Write every row as one or two plain sentences that join the cells in order, "
+            + "for example 'Column name: value; column name: value.' Never output a cell on its own line.";
 
     private static int rot = 0;
 
