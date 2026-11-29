@@ -118,6 +118,28 @@ final class GeminiTts {
         return found;
     }
 
+    /** one plain question to a Gemini text model; an empty answer when anything fails */
+    static String ask(String key, String textModel, String prompt, int maxTokens) {
+        try {
+            JSONObject content = new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", prompt)));
+            JSONObject body = new JSONObject()
+                    .put("contents", new JSONArray().put(content))
+                    .put("generationConfig", new JSONObject().put("temperature", 0).put("maxOutputTokens", maxTokens));
+            String resp = post(BASE + "models/" + textModel.trim() + ":generateContent", key, body.toString(), 30000);
+            JSONArray cands = new JSONObject(resp).optJSONArray("candidates");
+            if (cands == null || cands.length() == 0) return "";
+            JSONObject cont = cands.getJSONObject(0).optJSONObject("content");
+            if (cont == null) return "";
+            JSONArray parts = cont.optJSONArray("parts");
+            if (parts == null) return "";
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < parts.length(); i++) sb.append(parts.getJSONObject(i).optString("text", ""));
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
     // ------------------------------------------------------------------ automatic emotion
     /**
      * Asks a Gemini text model how this passage should be read (emotion, tone, pace).

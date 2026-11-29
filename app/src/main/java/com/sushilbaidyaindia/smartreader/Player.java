@@ -50,6 +50,7 @@ final class Player {
     int page = 1;
     String text = "";
     List<int[]> sents = new ArrayList<>();
+    Drama.Plan plan;                    // drama mode: who speaks each sentence (null when off)
     int idx = 0;
     boolean playing = false;
     boolean pageMissing = false;        // the page is still being read from the PDF
@@ -202,7 +203,35 @@ final class Player {
         String t = st.page(doc.id, p);
         pageMissing = t == null && Importer.activeDoc == doc.id;
         text = t == null ? "" : t;
-        sents = Splitter.sentences(text);
+        plan = planFor(text);
+        sents = plan != null ? plan.sents : Splitter.sentences(text);
+    }
+
+    private Drama.Plan planFor(String t) {
+        try {
+            if (doc == null) return null;
+            org.json.JSONObject c = Drama.config(prefs(), doc.id);
+            return c != null && c.optBoolean("on") ? Drama.plan(t, c) : null;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /** drama mode was switched or its voices changed: split the page again and read on from the same place */
+    void dramaChanged() {
+        if (doc == null) return;
+        int oldStart = idx >= 0 && idx < sents.size() ? sents.get(idx)[0] : 0;
+        boolean was = playing;
+        if (was) stopSpeaking();
+        loadPage(page);
+        int ni = 0;
+        for (int i = 0; i < sents.size(); i++) {
+            if (sents.get(i)[0] <= oldStart) ni = i; else break;
+        }
+        idx = ni;
+        pcmCache.clear();
+        if (was && gemini()) speakCurrent();
+        changed();
     }
 
     /** reload the open page (a PDF page may have become ready) */
@@ -621,16 +650,47 @@ final class Player {
         return Math.min(end, ss.size() - 1);
     }
 
-    private String cacheKey(long docId, int pg, int from, int to, String t) {
-        return docId + ":" + pg + ":" + from + ":" + to + ":" + (gModel() + "|" + gVoice() + "|" + gStyle() + "|" + gAuto() + "|" + t.hashCode());
+    private String cacheKey(long docId, int pg, int from, int to, String t, String voice, String style, boolean auto) {
+        return docId + ":" + pg + ":" + from + ":" + to + ":" + (gModel() + "|" + voice + "|" + style + "|" + auto + "|" + t.hashCode());
+    }
+
+    /** one request to the voice: the words, which voice, which style */
+    private static final class Job {
+        int to;
+        String t, voice, style;
+        boolean auto;
+    }
+
+    private Job jobFor(List<int[]> ss, String txt, Drama.Plan pl, int from) {
+        Job j = new Job();
+        org.json.JSONObject dcfg = pl != null && doc != null ? Drama.config(prefs(), doc.id) : null;
+        if (pl != null && pl.sents == ss && dcfg != null) {
+            j.to = Drama.chunkEnd(pl, from, 400);
+            j.t = Drama.spoken(txt, pl, from, j.to);
+            String[] vs = Drama.voiceFor(prefs(), dcfg, pl.who.get(from));
+            String hint = pl.hint.get(from);
+            j.voice = vs[0];
+            j.style = hint == null || hint.isEmpty() ? vs[1] : (vs[1].isEmpty() ? hint : vs[1] + ", " + hint);
+            j.auto = gAuto() && (hint == null || hint.isEmpty());
+        } else {
+            j.to = chunkEnd(ss, txt, from);
+            j.t = txt.substring(ss.get(from)[0], ss.get(j.to)[1]);
+            j.voice = gVoice();
+            j.style = gStyle();
+            j.auto = gAuto();
+        }
+        return j;
     }
 
     private void speakGemini() {
-        idxEnd = chunkEnd(sents, text, idx);
-        int[] a = sents.get(idx);
-        int[] b = sents.get(idxEnd);
-        String t = text.substring(a[0], b[1]);
-        String key = cacheKey(doc.id, page, idx, idxEnd, t);
+        Job j = jobFor(sents, text, plan, idx);
+        idxEnd = j.to;
+        if (!Drama.hasLetter(j.t)) {                   // only a bullet, a bracket or a blank line
+            idx = idxEnd + 1;
+            speakCurrent();
+            return;
+        }
+        String key = cacheKey(doc.id, page, idx, idxEnd, j.t, j.voice, j.style, j.auto);
         wantKey = key;
         GeminiTts.Audio hit = pcmCache.get(key);
         if (hit != null) {
@@ -638,15 +698,15 @@ final class Player {
             return;
         }
         message = message.startsWith("AI Studio") ? message : "";
-        fetch(key, t, true);
+        fetch(key, j, true);
     }
 
-    private void fetch(final String key, final String t, final boolean wanted) {
+    private void fetch(final String key, final Job job, final boolean wanted) {
         if (inFlight.contains(key)) return;
         inFlight.add(key);
         final long tok = gTok;
-        final String k = gKey(), model = gModel(), voice = gVoice(), style = gStyle();
-        final boolean auto = gAuto();
+        final String k = gKey(), model = gModel(), voice = job.voice, style = job.style, t = job.t;
+        final boolean auto = job.auto;
         final String textModel = Gemini.chain(prefs().getString("ocr_model", ""), prefs().getString("ocr_model2", ""))[0];
         net.execute(() -> {
             GeminiTts.Audio out = null;
@@ -742,20 +802,20 @@ final class Player {
         try {
             if (doc == null || idxEnd + 1 > sents.size()) return;
             if (idxEnd + 1 < sents.size()) {
-                int to = chunkEnd(sents, text, idxEnd + 1);
-                int[] a = sents.get(idxEnd + 1), b = sents.get(to);
-                String t = text.substring(a[0], b[1]);
-                String key = cacheKey(doc.id, page, idxEnd + 1, to, t);
-                if (pcmCache.get(key) == null) fetch(key, t, false);
+                Job j = jobFor(sents, text, plan, idxEnd + 1);
+                if (!Drama.hasLetter(j.t)) return;
+                String key = cacheKey(doc.id, page, idxEnd + 1, j.to, j.t, j.voice, j.style, j.auto);
+                if (pcmCache.get(key) == null) fetch(key, j, false);
             } else if (page < doc.pages) {
                 String nt = Store.get(app).page(doc.id, page + 1);
                 if (nt == null || nt.isEmpty()) return;
-                List<int[]> ns = Splitter.sentences(nt);
+                Drama.Plan np = planFor(nt);
+                List<int[]> ns = np != null ? np.sents : Splitter.sentences(nt);
                 if (ns.isEmpty()) return;
-                int to = chunkEnd(ns, nt, 0);
-                String t = nt.substring(ns.get(0)[0], ns.get(to)[1]);
-                String key = cacheKey(doc.id, page + 1, 0, to, t);
-                if (pcmCache.get(key) == null) fetch(key, t, false);
+                Job j = jobFor(ns, nt, np, 0);
+                if (!Drama.hasLetter(j.t)) return;
+                String key = cacheKey(doc.id, page + 1, 0, j.to, j.t, j.voice, j.style, j.auto);
+                if (pcmCache.get(key) == null) fetch(key, j, false);
             }
         } catch (Throwable ignored) { }
     }
@@ -787,8 +847,13 @@ final class Player {
 
     /** speak a short sample with the AI Studio voice (reading is paused meanwhile) */
     void sampleGemini(final String sampleText, final java.util.function.Consumer<String> result) {
+        sampleGemini(sampleText, null, result);
+    }
+
+    void sampleGemini(final String sampleText, final String voiceOverride, final java.util.function.Consumer<String> result) {
         if (playing) pause();
-        final String k = gKey(), model = gModel(), voice = gVoice(), style = gStyle();
+        final String k = gKey(), model = gModel(), style = gStyle();
+        final String voice = voiceOverride == null ? gVoice() : voiceOverride;
         if (k.isEmpty()) {
             result.accept("আগে Gemini কী দিন।");
             return;

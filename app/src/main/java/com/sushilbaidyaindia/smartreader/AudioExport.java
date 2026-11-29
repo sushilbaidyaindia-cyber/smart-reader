@@ -43,6 +43,10 @@ final class AudioExport {
         if (old != null) for (File o : old) o.delete();
         File out = new File(dir, ShareHelper.safeName(d, from, to) + ".mp3");
 
+        android.content.SharedPreferences sp = c.getSharedPreferences("reader", Context.MODE_PRIVATE);
+        org.json.JSONObject dcfg = Drama.config(sp, d.id);
+        if (dcfg != null && !dcfg.optBoolean("on")) dcfg = null;
+
         LinkedHashSet<String> models = new LinkedHashSet<>();
         models.add(model);
         for (String m : GeminiTts.MODELS) models.add(m);
@@ -55,20 +59,35 @@ final class AudioExport {
             for (int p = from; p <= to; p++) {
                 String text = st.page(d.id, p);
                 if (text == null || text.trim().isEmpty()) continue;
-                List<int[]> ss = Splitter.sentences(text);
+                Drama.Plan plan = dcfg == null ? null : Drama.plan(text, dcfg);
+                List<int[]> ss = plan != null ? plan.sents : Splitter.sentences(text);
                 int i = 0;
                 int chunk = 0;
                 while (i < ss.size()) {
                     if (cancel.get()) throw new Exception("বন্ধ করা হয়েছে");
-                    int j = chunkEnd(ss, i);
-                    String t = text.substring(ss.get(i)[0], ss.get(j)[1]);
+                    int j = plan != null ? Drama.chunkEnd(plan, i, 600) : chunkEnd(ss, i);
+                    String t = plan != null ? Drama.spoken(text, plan, i, j) : text.substring(ss.get(i)[0], ss.get(j)[1]);
+                    if (!Drama.hasLetter(t)) {
+                        i = j + 1;
+                        continue;
+                    }
+                    String cVoice = voice;
+                    String cStyle = style;
+                    boolean cAuto = auto;
+                    if (plan != null) {
+                        String[] vs = Drama.voiceFor(sp, dcfg, plan.who.get(i));
+                        String hint = plan.hint.get(i);
+                        cVoice = vs[0];
+                        cStyle = hint == null || hint.isEmpty() ? vs[1] : (vs[1].isEmpty() ? hint : vs[1] + ", " + hint);
+                        cAuto = auto && (hint == null || hint.isEmpty());
+                    }
                     chunk++;
                     progress.update("পেজ " + BanglaText.digits(p) + " (" + BanglaText.digits(p - from + 1) + "/" + BanglaText.digits(to - from + 1)
                             + "), অংশ " + BanglaText.digits(chunk) + " পড়া হচ্ছে…");
-                    String st2 = style;
-                    if (auto) {
-                        String as = GeminiTts.autoStyle(key, textModel, t, style);
-                        if (as != null && !as.isEmpty()) st2 = style.isEmpty() ? as : style + ", " + as;
+                    String st2 = cStyle;
+                    if (cAuto) {
+                        String as = GeminiTts.autoStyle(key, textModel, t, cStyle);
+                        if (as != null && !as.isEmpty()) st2 = cStyle.isEmpty() ? as : cStyle + ", " + as;
                     }
                     GeminiTts.Audio a = null;
                     String err = null;
@@ -76,7 +95,7 @@ final class AudioExport {
                         for (int attempt = 1; attempt <= 3 && a == null; attempt++) {
                             if (cancel.get()) throw new Exception("বন্ধ করা হয়েছে");
                             try {
-                                a = GeminiTts.speak(key, mdl, voice, st2, t);
+                                a = GeminiTts.speak(key, mdl, cVoice, st2, t);
                             } catch (Gemini.Failure f) {
                                 err = f.getMessage();
                                 if (f.modelProblem || !f.retryable || attempt == 3) break;

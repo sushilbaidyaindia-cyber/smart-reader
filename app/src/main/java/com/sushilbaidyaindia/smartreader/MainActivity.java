@@ -617,6 +617,9 @@ public class MainActivity extends AppCompatActivity {
         if (p.message == null || p.message.isEmpty()) {
             tvMsg.setVisibility(View.INVISIBLE);
         } else {
+            // the "page is being prepared" wait message stays on screen but TalkBack does not read it out
+            tvMsg.setAccessibilityLiveRegion(p.message.contains("তৈরি হচ্ছে") ? View.ACCESSIBILITY_LIVE_REGION_NONE
+                    : View.ACCESSIBILITY_LIVE_REGION_POLITE);
             if (!p.message.contentEquals(tvMsg.getText())) tvMsg.setText(p.message);
             tvMsg.setVisibility(View.VISIBLE);
         }
@@ -879,7 +882,9 @@ public class MainActivity extends AppCompatActivity {
     private EditText toolFromIn, toolToIn;
     private boolean translating = false;
     private boolean customNamed = false;
-    private LinearLayout audioCard;
+    private LinearLayout audioCard, dramaCard;
+    private TextView tvDrama;
+    private Button bDramaToggle;
     private volatile boolean audioBusy = false;
 
     private View buildTools() {
@@ -976,6 +981,26 @@ public class MainActivity extends AppCompatActivity {
         tvToolStatus.setVisibility(View.GONE);
         card.addView(tvToolStatus);
 
+        dramaCard = new LinearLayout(this);
+        dramaCard.setOrientation(LinearLayout.VERTICAL);
+        dramaCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+        dramaCard.setBackground(card());
+        TextView dh = text("🎭 নাটক মোড (AI Studio)", 18, true, INK);
+        ViewCompat.setAccessibilityHeading(dh, true);
+        dramaCard.addView(dh);
+        dramaCard.addView(text("খোলা লেখাটা নাটক হলে (\"নাম: (ভাব) সংলাপ\" ধাঁচের লাইন) প্রতিটা চরিত্র আলাদা AI ভয়েসে পড়া হয়, দৃশ্য আর অ্যাকশনের লাইন পড়েন ঘোষক। চালু করলে অ্যাপ নিজেই চরিত্র খুঁজে ভয়েস ঠিক করে দেয়, পরে আপনি বদলাতে পারবেন। প্রতিটা লাইনের জন্য আলাদা অনুরোধ যায়, তাই কোটা বেশি খরচ হয়।", 14, false, MUTED));
+        tvDrama = text("", 15, true, INK);
+        dramaCard.addView(tvDrama);
+        LinearLayout dr = new LinearLayout(this);
+        dr.setOrientation(LinearLayout.HORIZONTAL);
+        bDramaToggle = small("🎭 চালু করুন", "নাটক মোড চালু বা বন্ধ করুন");
+        bDramaToggle.setOnClickListener(v -> toggleDrama());
+        Button bChars = small("🗣️ চরিত্র ও ভয়েস", "চরিত্র অনুযায়ী ভয়েস বদলান");
+        bChars.setOnClickListener(v -> dramaCharsDialog());
+        addWeighted(dr, bDramaToggle, bChars);
+        dramaCard.addView(dr, fullWidth(8));
+        box.addView(dramaCard, fullWidth(12));
+
         audioCard = new LinearLayout(this);
         audioCard.setOrientation(LinearLayout.VERTICAL);
         audioCard.setPadding(dp(14), dp(12), dp(14), dp(12));
@@ -1001,9 +1026,139 @@ public class MainActivity extends AppCompatActivity {
     private void refreshTools() {
         if (tvToolDoc == null) return;
         Store.Doc d = Player.I.doc;
+        refreshDrama();
         if (audioCard != null) audioCard.setVisibility("gemini".equals(prefs.getString("engine", "system")) ? View.VISIBLE : View.GONE);
         tvToolDoc.setText(d == null ? "এখন কোনো লেখা খোলা নেই। আগে রিডারে বা লাইব্রেরি থেকে একটা খুলুন।"
                 : "খোলা আছে: " + d.title + " (" + BanglaText.digits(d.pages) + " পেজ)");
+    }
+
+    private void refreshDrama() {
+        if (dramaCard == null) return;
+        boolean gem = "gemini".equals(prefs.getString("engine", "system"));
+        dramaCard.setVisibility(gem ? View.VISIBLE : View.GONE);
+        Store.Doc d = Player.I.doc;
+        org.json.JSONObject c = d == null ? null : Drama.config(prefs, d.id);
+        boolean on = c != null && c.optBoolean("on");
+        bDramaToggle.setText(on ? "🎭 বন্ধ করুন" : "🎭 চালু করুন");
+        tvDrama.setText(d == null ? "আগে একটা লেখা খুলুন।"
+                : on ? "এই লেখায় নাটক মোড চালু, চরিত্র " + BanglaText.digits(c.optJSONArray("names") == null ? 0 : c.optJSONArray("names").length()) + " জন।"
+                : "এই লেখায় নাটক মোড বন্ধ।");
+    }
+
+    private void toggleDrama() {
+        final Store.Doc d = Player.I.doc;
+        if (d == null) {
+            toolStatus("আগে একটা লেখা খুলুন।");
+            return;
+        }
+        org.json.JSONObject c = Drama.config(prefs, d.id);
+        if (c != null && c.optBoolean("on")) {
+            try { c.put("on", false); } catch (Exception ignored) { }
+            Drama.save(prefs, d.id, c);
+            Player.I.dramaChanged();
+            refreshDrama();
+            toolStatus("নাটক মোড বন্ধ হয়েছে।");
+            return;
+        }
+        if (c != null && c.optJSONArray("names") != null && c.optJSONArray("names").length() > 0) {
+            try { c.put("on", true); } catch (Exception ignored) { }
+            Drama.save(prefs, d.id, c);
+            Player.I.dramaChanged();
+            refreshDrama();
+            toolStatus("নাটক মোড চালু হয়েছে। আগের বেছে নেওয়া ভয়েসই থাকছে।");
+            return;
+        }
+        final String key = prefs.getString("gemini_key", "");
+        final String textModel = Gemini.chain(prefs.getString("ocr_model", ""), prefs.getString("ocr_model2", ""))[0];
+        final android.content.Context app = getApplicationContext();
+        final AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("চরিত্র খোঁজা হচ্ছে")
+                .setMessage("সব পেজ পড়ে চরিত্র আর তাদের ভয়েস ঠিক করা হচ্ছে…")
+                .setCancelable(false)
+                .show();
+        new Thread(() -> {
+            org.json.JSONObject nc = null;
+            String err = null;
+            try {
+                nc = Drama.setup(app, d, prefs, key, textModel);
+            } catch (Throwable t) {
+                err = String.valueOf(t.getMessage());
+            }
+            final org.json.JSONObject fc = nc;
+            final String fe = err;
+            runOnUiThread(() -> {
+                try { dlg.dismiss(); } catch (Throwable ignored) { }
+                if (fc == null) {
+                    toolStatus(fe != null ? "চরিত্র খোঁজা যায়নি: " + fe
+                            : "কোনো চরিত্র পাওয়া যায়নি। লাইনগুলো \"নাম: সংলাপ\" ধাঁচে থাকতে হবে, আর প্রতিটা নাম অন্তত দুবার আসতে হবে।");
+                    return;
+                }
+                Drama.save(prefs, d.id, fc);
+                Player.I.dramaChanged();
+                refreshDrama();
+                toolStatus("নাটক মোড চালু। চরিত্র " + BanglaText.digits(fc.optJSONArray("names").length())
+                        + " জন। ভয়েস বদলাতে 'চরিত্র ও ভয়েস' চাপুন।");
+            });
+        }).start();
+    }
+
+    private String dramaLabel(org.json.JSONObject c, String who) {
+        String v = Drama.voiceFor(prefs, c, who)[0];
+        String vn = designedName(v);
+        String g = Drama.isFemale(v) ? "নারী কণ্ঠ" : "পুরুষ কণ্ঠ";
+        return (who == null ? "ঘোষক (দৃশ্য, স্থান, অ্যাকশন)" : who) + " — " + vn + (vn.contains("আপনার বানানো") ? "" : " (" + g + ")");
+    }
+
+    private void dramaCharsDialog() {
+        final Store.Doc d = Player.I.doc;
+        final org.json.JSONObject c = d == null ? null : Drama.config(prefs, d.id);
+        if (c == null || c.optJSONArray("names") == null || c.optJSONArray("names").length() == 0) {
+            toolStatus("আগে নাটক মোড চালু করুন।");
+            return;
+        }
+        final org.json.JSONArray na = c.optJSONArray("names");
+        final String[] who = new String[na.length() + 1];
+        final String[] labels = new String[who.length];
+        who[0] = null;
+        labels[0] = dramaLabel(c, null);
+        for (int i = 0; i < na.length(); i++) {
+            who[i + 1] = na.optString(i);
+            labels[i + 1] = dramaLabel(c, who[i + 1]);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("কার ভয়েস বদলাবেন?")
+                .setItems(labels, (dd, w) -> dramaVoicePick(d, c, who[w]))
+                .setNegativeButton("বন্ধ", null)
+                .show();
+    }
+
+    private void dramaVoicePick(final Store.Doc d, final org.json.JSONObject c, final String who) {
+        final org.json.JSONArray des = designedList();
+        final int n = des.length();
+        final String[] names = new String[n + GeminiTts.VOICES.length];
+        final String[] ids = new String[names.length];
+        for (int i = 0; i < n; i++) {
+            org.json.JSONObject o = des.optJSONObject(i);
+            ids[i] = o.optString("id");
+            names[i] = o.optString("name") + " (আপনার বানানো)";
+        }
+        for (int i = 0; i < GeminiTts.VOICES.length; i++) {
+            ids[n + i] = GeminiTts.VOICES[i][0];
+            names[n + i] = GeminiTts.VOICES[i][0] + " — " + GeminiTts.VOICES[i][1] + (Drama.isFemale(ids[n + i]) ? " (নারী)" : " (পুরুষ)");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle((who == null ? "ঘোষকের" : who + "-এর") + " ভয়েস")
+                .setItems(names, (dd, w) -> {
+                    Drama.setVoice(c, who, ids[w]);
+                    Drama.save(prefs, d.id, c);
+                    Player.I.settingsChanged();
+                    refreshDrama();
+                    Player.I.sampleGemini("আমি " + (who == null ? "ঘোষক" : who) + ", এই ভয়েসে কথা বলব।", ids[w],
+                            m -> toolStatus(m));
+                    dramaCharsDialog();
+                })
+                .setNegativeButton("বাতিল", null)
+                .show();
     }
 
     private void toolStatus(String m) {
@@ -1484,7 +1639,6 @@ public class MainActivity extends AppCompatActivity {
         ImportService.start(this);
         handler.removeCallbacks(tick);
         handler.post(tick);
-        Toast.makeText(this, "প্রসেসিং শুরু হয়েছে। প্রথম পেজ তৈরি হলেই পড়া শুরু হবে।", Toast.LENGTH_LONG).show();
     }
 
     private void updateImportCard() {
